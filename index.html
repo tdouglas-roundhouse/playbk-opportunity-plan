@@ -758,6 +758,9 @@ select.field-input{cursor:pointer}
 .finding-missed{font-size:11px;font-weight:600;color:var(--text-warning);margin-top:5px}
 .call-finding-count.missed{background:var(--bg-warning);color:var(--text-warning);border-color:var(--border-warning)}
 .call-toggle:disabled{opacity:.5;cursor:default}
+.mod-pick{display:grid;grid-template-columns:minmax(0,0.9fr) minmax(0,1.6fr);gap:6px}
+.mod-note{font-size:11px;color:var(--text-tertiary);margin-top:4px;min-height:15px;line-height:1.4}
+.mod-note.warn{color:var(--text-warning)}
 .disc-line{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}
 .disc-label{flex:1;min-width:0;font-size:13px;font-family:var(--font);color:var(--text-secondary);background:transparent;border:none;border-bottom:0.5px dashed var(--border-mid);padding:3px 0}
 .disc-right{display:flex;align-items:center;gap:10px;flex-shrink:0}
@@ -1169,10 +1172,23 @@ const MEDD = [
   }
 ];
 
-// Module pricing tiers — volume bands map to a base annual price per module.
+// Module pricing — Eleven Pricing Overview, November 2026 (Property bands smoothed so
+// the cost per property falls at every tier). Each module is priced by what the family
+// manages; the annual platform fee is the sum of the modules selected.
+const PRICE_LIST_VERSION = '2026-11';
 const MODULE_TIERS = {
+  property: {
+    label: 'Property', unit: 'properties', unitOne: 'property', question: 'Properties',
+    tiers: [
+      { tier: 'Tier 1', min: 1,  max: 3,    price: 15000 },
+      { tier: 'Tier 2', min: 4,  max: 6,    price: 27000 },
+      { tier: 'Tier 3', min: 7,  max: 10,   price: 40000 },
+      { tier: 'Tier 4', min: 11, max: 20,   price: 60000 },
+      { tier: 'Tier 5', min: 21, max: null, price: 80000 }
+    ]
+  },
   financial: {
-    label: 'Financial',
+    label: 'Financial', unit: 'financial entities', unitOne: 'financial entity', question: 'Financial entities',
     tiers: [
       { tier: 'Tier 1', min: 1,   max: 50,   price: 25000 },
       { tier: 'Tier 2', min: 51,  max: 100,  price: 40000 },
@@ -1181,53 +1197,56 @@ const MODULE_TIERS = {
       { tier: 'Tier 5', min: 401, max: null, price: 140000 }
     ]
   },
-  property: {
-    label: 'Property',
-    tiers: [
-      { tier: 'Tier 1', min: 1,  max: 3,    price: 15000 },
-      { tier: 'Tier 2', min: 4,  max: 5,    price: 30000 },
-      { tier: 'Tier 3', min: 6,  max: 10,   price: 45000 },
-      { tier: 'Tier 4', min: 11, max: 20,   price: 60000 },
-      { tier: 'Tier 5', min: 21, max: null, price: 80000 }
-    ]
-  },
   family: {
-    label: 'Family',
+    label: 'Family', unit: 'trusts', unitOne: 'trust', question: 'Trusts',
     tiers: [
-      { tier: 'Tier 1', min: 1,  max: 1,    price: 12000 },
-      { tier: 'Tier 2', min: 2,  max: 3,    price: 15000 },
-      { tier: 'Tier 3', min: 4,  max: 6,    price: 20000 },
-      { tier: 'Tier 4', min: 7,  max: 8,    price: 35000 },
-      { tier: 'Tier 5', min: 9,  max: null, price: 50000 }
+      { tier: 'Tier 1', min: 1,  max: 5,    price: 15000 },
+      { tier: 'Tier 2', min: 6,  max: 10,   price: 25000 },
+      { tier: 'Tier 3', min: 11, max: null, price: 40000 }
     ]
   }
 };
+const IMPLEMENTATION_RATE = 0.20;   // one-time, % of GROSS first-year platform fees (before any discount)
+// Contract terms: a longer commitment takes a discount off the annual platform fees.
+const CONTRACT_TERMS = [
+  { years: 1, discount: 0 },
+  { years: 2, discount: 5 },
+  { years: 3, discount: 10 }
+];
+function termDef(years) { return CONTRACT_TERMS.find(t => t.years === Number(years)) || CONTRACT_TERMS[0]; }
+function termLabel(t) { return t.years === 1 ? '1 year' : `${t.years} years`; }
 
-function moduleTierLabel(t) {
-  const v = t.max === null ? `${t.min}+` : `${t.min}–${t.max}`;
-  return `${t.tier} (${v}) · $${(t.price / 1000)}K`;
+function tierRange(t) { return t.max === null ? `${t.min}+` : (t.min === 1 && t.max > 1 ? `up to ${t.max}` : `${t.min}–${t.max}`); }
+function moduleTierLabel(t) { return `${t.tier} (${tierRange(t)}) · $${(t.price / 1000)}K`; }
+function tierDef(k, tierName) { return MODULE_TIERS[k] ? MODULE_TIERS[k].tiers.find(x => x.tier === tierName) || null : null; }
+// The tier a count falls in, or null for a blank / non-positive count
+function tierForCount(k, n) {
+  const c = Math.floor(Number(n));
+  if (!MODULE_TIERS[k] || !isFinite(c) || c < 1) return null;
+  return MODULE_TIERS[k].tiers.find(t => c >= t.min && (t.max === null || c <= t.max)) || null;
 }
+function moduleCount(s, k) { const c = parseInt(((s && s.counts) || {})[k], 10); return isFinite(c) && c > 0 ? c : null; }
 function modulesTotal(modules) {
   const m = modules || {};
   let total = 0;
-  Object.keys(MODULE_TIERS).forEach(k => {
-    const sel = m[k];
-    if (!sel) return;
-    const t = MODULE_TIERS[k].tiers.find(x => x.tier === sel);
-    if (t) total += t.price;
-  });
+  Object.keys(MODULE_TIERS).forEach(k => { const t = tierDef(k, m[k]); if (t) total += t.price; });
   return total;
 }
-function modulesSummary(modules) {
-  const m = modules || {};
-  const parts = Object.keys(MODULE_TIERS)
-    .filter(k => m[k])
-    .map(k => `${MODULE_TIERS[k].label} ${m[k]}`);
+// Accepts a snapshot (preferred, includes counts) or a bare modules object
+function modulesSummary(src) {
+  const isSnap = src && src.modules;
+  const m = (isSnap ? src.modules : src) || {};
+  const parts = Object.keys(MODULE_TIERS).filter(k => tierDef(k, m[k])).map(k => {
+    const c = isSnap ? moduleCount(src, k) : null;
+    return `${MODULE_TIERS[k].label} ${m[k]}${c ? ` (${c} ${c === 1 ? MODULE_TIERS[k].unitOne : MODULE_TIERS[k].unit})` : ''}`;
+  });
   if (!parts.length) return '';
   return `${parts.join(' · ')} — $${(modulesTotal(m) / 1000)}K`;
 }
 // Pricing breakdown: gross platform fees → discount/credit → net platform fees (= ARR)
-// → implementation fee (20% of the annual platform total, before discount; one-time). The discount/credit is free text per deal:
+// Term discount and deal discount/credit both come off gross. Implementation is 20% of GROSS
+// first-year platform fees, charged once regardless of term. TCV = ARR × years + implementation.
+// (legacy note) → implementation fee (one-time). The discount/credit is free text per deal:
 // "10%" takes a percentage off gross; "$5K" / "5000" takes a fixed amount off. Capped at gross.
 function parseDiscount(raw, gross) {
   const t = String(raw == null ? '' : raw).trim();
@@ -1245,17 +1264,80 @@ function pricingBreakdown(snapshot) {
   const raw = (s.discountCredit != null && String(s.discountCredit).trim() !== '')
     ? s.discountCredit
     : (Number(s.platformDiscount) ? s.platformDiscount + '%' : '');
-  const { amount: discount, pct: discPct } = parseDiscount(raw, gross);
-  const net = gross - discount;
-  const implementation = Math.round(gross * 0.20);
-  return { gross, discPct, discount, net, implementation, total: net + implementation,
+  const term = termDef(s.term);
+  const termDiscount = Math.round(gross * term.discount / 100);
+  const { amount: dealDisc, pct: discPct } = parseDiscount(raw, gross);
+  const discount = Math.min(gross - termDiscount, dealDisc);
+  const net = gross - termDiscount - discount;
+  const implementation = Math.round(gross * IMPLEMENTATION_RATE);
+  return { gross, term: term.years, termPct: term.discount, termDiscount, discPct, discount, net, implementation,
+           total: net + implementation, tcv: net * term.years + implementation,
            discountLabel: (s.discountLabel || '').trim() };
+}
+// Modules whose selected tier disagrees with the entered count
+function pricingMismatches(s) {
+  const out = [];
+  Object.keys(MODULE_TIERS).forEach(k => {
+    const c = moduleCount(s, k), sel = ((s && s.modules) || {})[k];
+    if (!c) return;
+    const want = tierForCount(k, c);
+    if (want && sel !== want.tier) out.push({ k, count: c, want, sel });
+  });
+  return out;
+}
+// Count typed on the Snapshot → store it and set the matching tier
+function setModuleCount(k, raw) {
+  const s = d().snapshot;
+  if (!s.counts) s.counts = {};
+  if (!s.modules) s.modules = {};
+  const c = parseInt(String(raw).replace(/[^\d]/g, ''), 10);
+  if (!isFinite(c) || c < 1) { s.counts[k] = ''; }
+  else { s.counts[k] = c; const t = tierForCount(k, c); if (t) s.modules[k] = t.tier; }
+  if (s.pricingCheck) { s.pricingCheck = s.pricingCheck.filter(x => x !== k); if (!s.pricingCheck.length) delete s.pricingCheck; }
+  markCoachingStale();
+  renderCurrentSlide();
+}
+function setModuleTier(k, tier) {
+  const s = d().snapshot;
+  if (!s.modules) s.modules = {};
+  s.modules[k] = tier;
+  if (!tier && s.counts) s.counts[k] = '';
+  if (s.pricingCheck) { s.pricingCheck = s.pricingCheck.filter(x => x !== k); if (!s.pricingCheck.length) delete s.pricingCheck; }
+  markCoachingStale();
+  renderCurrentSlide();
+}
+function setTerm(y) { d().snapshot.term = y; markCoachingStale(); renderCurrentSlide(); }
+function useCountTier(k) { const s = d().snapshot; const t = tierForCount(k, moduleCount(s, k)); if (t) setModuleTier(k, t.tier); }
+// Move a saved deal onto the current price list. Tier names are kept where the band
+// still exists; Family's old five tiers are mapped by their lowest trust count. Anything
+// whose band moved is flagged so the AE confirms the count.
+function migratePricing(sn) {
+  if (sn.priceList === PRICE_LIST_VERSION) return;
+  if (!sn.modules) sn.modules = {};
+  if (!sn.counts) sn.counts = {};
+  const check = [];
+  Object.keys(MODULE_TIERS).forEach(k => {
+    const c = moduleCount(sn, k);
+    if (c) { const t = tierForCount(k, c); if (t) sn.modules[k] = t.tier; return; }
+    const sel = sn.modules[k];
+    if (!sel) return;
+    if (k === 'family') {
+      const oldMin = { 'Tier 1': 1, 'Tier 2': 2, 'Tier 3': 4, 'Tier 4': 7, 'Tier 5': 9 }[sel];
+      const t = oldMin ? tierForCount('family', oldMin) : null;
+      sn.modules.family = t ? t.tier : '';
+      check.push('family');
+    } else if (k === 'property' && (sel === 'Tier 2' || sel === 'Tier 3')) {
+      check.push('property');   // 6 properties moved from Tier 3 to Tier 2
+    }
+  });
+  if (check.length) sn.pricingCheck = check;
+  sn.priceList = PRICE_LIST_VERSION;
 }
 
 function freshData() {
   // updatedAt tracked separately on the opp object, not inside data
   return {
-    snapshot:     { firmName: '', firmType: '', modules: { financial: '', property: '', family: '' }, contactCount: '', healthStatus: '', journey: '', source: '', referrer: '', discountCredit: '', discountLabel: '', renewalQ: '', notes: '', stakeholderGaps: '' },
+    snapshot:     { firmName: '', firmType: '', modules: { property: '', financial: '', family: '' }, counts: { property: '', financial: '', family: '' }, term: 1, priceList: PRICE_LIST_VERSION, contactCount: '', healthStatus: '', journey: '', source: '', referrer: '', discountCredit: '', discountLabel: '', renewalQ: '', notes: '', stakeholderGaps: '' },
     stakeholders: [],
     edges: [],
     accountpov:   { whyChange: '', whyNow: '', whyUs: '', whatSolution: '', objective1: '', obj1date: '', objective2: '', obj2date: '', objective3: '', obj3date: '' },
@@ -3538,13 +3620,26 @@ ${buildStagePanel()}
 </div>
 <div class="field-grid-3">
   ${Object.keys(MODULE_TIERS).map(k => {
+    const M = MODULE_TIERS[k];
     const sel = (s.modules || {})[k] || '';
+    const cnt = moduleCount(s, k);
+    const want = cnt ? tierForCount(k, cnt) : null;
+    const off = want && sel && sel !== want.tier;
+    const flagged = (s.pricingCheck || []).includes(k) && !cnt;
     return `<div>
-    <div class="field-label">${MODULE_TIERS[k].label} module</div>
-    <select class="field-input" data-f="snapshot.modules.${k}">
-      <option value="">Not included</option>
-      ${MODULE_TIERS[k].tiers.map(t => `<option value="${t.tier}" ${sel === t.tier ? 'selected' : ''}>${moduleTierLabel(t)}</option>`).join('')}
-    </select>
+    <div class="field-label">Eleven ${M.label}</div>
+    <div class="mod-pick">
+      <input class="field-input mod-count" inputmode="numeric" value="${cnt || ''}" placeholder="${esc(M.question)}" aria-label="Number of ${esc(M.unit)}" onchange="setModuleCount('${k}', this.value)" onkeydown="if(event.key==='Enter')this.blur()">
+      <select class="field-input" aria-label="Eleven ${M.label} tier" onchange="setModuleTier('${k}', this.value)">
+        <option value="">Not included</option>
+        ${M.tiers.map(t => `<option value="${t.tier}" ${sel === t.tier ? 'selected' : ''}>${moduleTierLabel(t)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="mod-note${off || flagged ? ' warn' : ''}">${
+      off ? `${cnt} ${cnt === 1 ? M.unitOne : M.unit} is ${want.tier}. <button class="link-btn" style="margin-left:2px" onclick="useCountTier('${k}')">Use ${want.tier}</button>`
+      : flagged ? `Price list changed. Enter the number of ${M.unit} to confirm the tier.`
+      : cnt && sel ? `${cnt} ${cnt === 1 ? M.unitOne : M.unit} · $${(tierDef(k, sel).price / cnt).toLocaleString(undefined, { maximumFractionDigits: 0 })} each`
+      : `Priced by ${M.unit}`}</div>
   </div>`;
   }).join('')}
 </div>
@@ -3555,9 +3650,16 @@ ${(() => {
     <span style="color:${opts.neg ? 'var(--scarlet,#cc2200)' : 'var(--text-primary)'};font-weight:${opts.bold ? '700' : '600'}">${opts.neg && val > 0 ? '–' : ''}${val ? '$' + val.toLocaleString() : '—'}</span>
   </div>`;
   return `<div class="field-full" style="margin-top:8px">
-  <div class="field-label" style="margin-bottom:4px">Pricing <span class="fmt-hint">${modulesSummary(s.modules) ? esc(modulesSummary(s.modules).split(' — ')[0]) : 'no modules selected'}</span></div>
+  <div class="field-label" style="margin-bottom:4px">Pricing <span class="fmt-hint">${modulesSummary(s) ? esc(modulesSummary(s).split(' — ')[0]) : 'enter counts or pick tiers above'}</span></div>
   <div class="field-input" style="background:var(--bg-tertiary);cursor:default;height:auto;padding:8px 12px">
-    ${row('Platform fees (gross)', b.gross)}
+    ${row('Platform fees (gross, annual)', b.gross)}
+    <div class="disc-line">
+      <span style="font-size:13px;color:var(--text-secondary)">Contract term</span>
+      <span class="disc-right">
+        <span class="chip-group" style="margin:0" role="group" aria-label="Contract term">${CONTRACT_TERMS.map(t => `<button class="chip${b.term === t.years ? ' sel-blue' : ''}" onclick="setTerm(${t.years})">${termLabel(t)}${t.discount ? ' · ' + t.discount + '% off' : ''}</button>`).join('')}</span>
+        <span class="disc-val">${b.termDiscount ? '–$' + b.termDiscount.toLocaleString() : '—'}</span>
+      </span>
+    </div>
     <div class="disc-line">
       <input class="disc-label" data-f="snapshot.discountLabel" value="${esc(s.discountLabel || '')}" placeholder="Discount / credit" aria-label="Discount or credit description">
       <span class="disc-right">
@@ -3565,9 +3667,10 @@ ${(() => {
         <span class="disc-val">${b.discount ? '–$' + b.discount.toLocaleString() : '—'}</span>
       </span>
     </div>
-    ${row('ARR (net platform fees)', b.net, { border: true, bold: true })}
-    ${row('Implementation (20% of platform total, one-time)', b.implementation)}
+    ${row('ARR (net annual platform fees)', b.net, { border: true, bold: true })}
+    ${row('Implementation (20% of gross year-one platform fees, one-time)', b.implementation)}
     ${row('Year-one contract value', b.total, { border: true })}
+    ${b.term > 1 ? row(`Total contract value (${b.term} years)`, b.tcv, { bold: true }) : ''}
   </div>
 </div>`;
 })()}
@@ -3856,7 +3959,7 @@ function attachListeners() {
       setDeep(path, el.value);
       renderHeaderScore();
       markCoachingStale();
-      if (path.startsWith('snapshot.modules.') || path === 'snapshot.platformDiscount') renderCurrentSlide();
+      if (path.startsWith('snapshot.modules.')) renderCurrentSlide();
     });
   });
   document.querySelectorAll('[data-stk]').forEach(el => {
@@ -4304,8 +4407,8 @@ function exportPlan() {
   csv += csvRow(['ELEVEN SYSTEMS — OPPORTUNITY PLAN EXPORT', 'Generated: ' + new Date().toLocaleDateString()]);
   csv += '\r\n';
   csv += csvRow([
-    'Opportunity', 'Type', 'Source', 'Referred By', 'Financial Tier', 'Property Tier', 'Family Tier', 'Base Annual Price', 'Stage', 'Deal Type', 'Health',
-    'Discount / Credit', 'ARR (Net)', 'Implementation Fee', 'Renewal / Close',
+    'Opportunity', 'Type', 'Source', 'Referred By', 'Properties', 'Property Tier', 'Financial Entities', 'Financial Tier', 'Trusts', 'Family Tier', 'Base Annual Price', 'Stage', 'Deal Type', 'Health',
+    'Contract Term (yrs)', 'Discount / Credit', 'ARR (Net)', 'Implementation Fee', 'Total Contract Value', 'Renewal / Close',
     'Forecast', 'MEDDPICC Evidence', 'Forecast Reason', 'Close Pushes', 'MEDDPICC Score', 'MEDDPICC %', 'Weak Blockers',
     'Why Change', 'Why Now', 'Why Eleven', 'Solution / Value',
     'Incumbents', 'Competitive Strategy',
@@ -4340,10 +4443,10 @@ function exportPlan() {
 
     csv += csvRow([
       a.name, s.firmType, s.source || '', s.referrer || '',
-      (s.modules || {}).financial || '', (s.modules || {}).property || '', (s.modules || {}).family || '',
+      moduleCount(s, 'property') || '', (s.modules || {}).property || '', moduleCount(s, 'financial') || '', (s.modules || {}).financial || '', moduleCount(s, 'family') || '', (s.modules || {}).family || '',
       modulesTotal(s.modules) ? '$' + modulesTotal(s.modules) : '',
       stageName(dealOf(a).stage), s.journey, s.healthStatus,
-      pricingBreakdown(s).discount ? ((s.discountLabel ? s.discountLabel + ': ' : '') + '$' + pricingBreakdown(s).discount) : '', '$' + oppARR(a), '$' + oppImpl(a), s.renewalQ,
+      pricingBreakdown(s).term, pricingBreakdown(s).discount ? ((s.discountLabel ? s.discountLabel + ': ' : '') + '$' + pricingBreakdown(s).discount) : '', '$' + oppARR(a), '$' + oppImpl(a), '$' + pricingBreakdown(s).tcv, s.renewalQ,
       forecastStatus(a).cat, fc, dealOf(a).fcReason || '', (dealOf(a).slips || []).length, yes + '/' + total, Math.round(pct * 100) + '%', weakBlockers || 'None',
       p.whyChange, p.whyNow, p.whyUs, p.whatSolution,
       o.incumbents, o.competitiveStrategy,
@@ -5005,19 +5108,21 @@ function proposalPlanBlock() {
   const b = pricingBreakdown(sn);
   const mods = Object.keys(MODULE_TIERS).map(k => {
     const t = MODULE_TIERS[k].tiers.find(x => x.tier === (sn.modules || {})[k]);
-    return `- ${MODULE_TIERS[k].label}: ${t ? `${t.tier} (${t.max === null ? t.min + '+' : t.min + '–' + t.max}) $${t.price.toLocaleString()}` : 'not selected'}`;
+    const c = moduleCount(sn, k);
+    return `- ${MODULE_TIERS[k].label}: ${t ? `${t.tier} (${tierRange(t)} ${MODULE_TIERS[k].unit}) $${t.price.toLocaleString()}${c ? `, entered count ${c}` : ''}` : 'not selected'}`;
   }).join('\n');
   const tierTable = Object.keys(MODULE_TIERS).map(k => `- ${MODULE_TIERS[k].label} (field snapshot.modules.${k}): ` + MODULE_TIERS[k].tiers.map(t => `${t.tier} ${t.max === null ? t.min + '+' : t.min + '–' + t.max} = $${t.price / 1000}K`).join('; ')).join('\n');
   const rows = (d().map.rows || []).filter(r => (r.action || '').trim());
   return `PRICE LIST (the only valid tiers and prices):
 ${tierTable}
-PRICING RULES: implementation = 20% of the annual platform total BEFORE discount (one-time). Year-one cost = (platform total − discount) + implementation. ARR = platform total − discount.
+PRICING RULES: each module's tier is set by the count it is priced on (properties, financial entities, trusts). Contract terms: ${CONTRACT_TERMS.map(t => termLabel(t) + (t.discount ? ' = ' + t.discount + '% off annual platform fees' : ' = list price')).join('; ')}. Term discount and any deal discount both come off the gross annual platform total. ARR = gross − term discount − deal discount. Implementation = 20% of GROSS first-year platform fees, before any discount, charged once regardless of term. Year-one cost = ARR + implementation. Total contract value = ARR × years + implementation. There are no per-seat fees.
 
 PRICING CURRENTLY ON THE PLAN:
 ${mods}
 - Annual platform total: $${b.gross.toLocaleString()}
+- Contract term: ${termLabel(termDef(b.term))}${b.termDiscount ? ` (−$${b.termDiscount.toLocaleString()} term discount)` : ''}
 - Discount / credit: ${b.discount ? `${b.discountLabel || 'Discount'} ${sn.discountCredit || ''} = −$${b.discount.toLocaleString()}` : 'none'}
-- ARR: $${b.net.toLocaleString()} · Implementation: $${b.implementation.toLocaleString()} · Year one: $${b.total.toLocaleString()}
+- ARR: $${b.net.toLocaleString()} · Implementation: $${b.implementation.toLocaleString()} · Year one: $${b.total.toLocaleString()} · TCV: $${b.tcv.toLocaleString()}
 
 CLOSE DATE ON THE PLAN: ${sn.renewalQ || 'not set'}
 MUTUAL ACTION PLAN ROWS ALREADY ON THE PLAN:
@@ -5042,6 +5147,7 @@ Work through these checks:
    If the proposal's modules/tiers or discount differ from PRICING CURRENTLY ON THE PLAN, and the proposal is internally consistent, offer to update the plan:
    - module tier: type "pricing", apply.field "snapshot.modules.financial" | "snapshot.modules.property" | "snapshot.modules.family", apply.value "Tier N"
    - discount: type "pricing", apply.field "snapshot.discountCredit", apply.value like "20%" or "$14K"
+   - contract term: type "pricing", apply.field "snapshot.term", apply.value "1", "2" or "3"
 2. COMMITMENTS. For each dated commitment / next step in the proposal that is NOT already in MUTUAL ACTION PLAN ROWS: type "action", apply.field "map.row", apply.value "Action | Seller owner | Customer owner | mm/dd/yy" (leave an owner empty if it belongs only to the other side; "Rafferty & Eleven" style means both). If the contract-signature date differs from CLOSE DATE ON THE PLAN: type "action", apply.field "snapshot.renewalQ", apply.value "mm/dd/yy".
 3. PEOPLE. Customer-side people named in the proposal who are not in CURRENT STAKEHOLDERS: type "stakeholder", apply.field "stakeholder.new", apply.value "Full Name | Title | Role | Sentiment | short note" (Role one of Economic buyer, Evaluator, Champion, Coach, Blocker, Neutral; Sentiment one of Advocate, Neutral, Risk; leave unknown parts empty). Seller-side people are NEVER stakeholders.
 4. GAPS the proposal exposes, using MEDDPICC: e.g. no defined success metric or baseline, a thin paper process (no legal/procurement step before signature), customer roles left TBD, economic buyer not engaged. Type "gap", apply.field "gap.[section id]" from the MEDDPICC list, apply.value = the gap.
@@ -5109,7 +5215,7 @@ async function runCallAnalysis(transcript, opts) {
 
   const planContext = `OPPORTUNITY: ${opp().name}
 FIRM TYPE: ${s.firmType || 'unknown'}
-MODULES & BASE PRICE: ${modulesSummary(s.modules) || 'none selected'}
+MODULES & BASE PRICE: ${modulesSummary(s) || 'none selected'}
 
 ${stageGateContext(opp())}
 
@@ -5397,8 +5503,14 @@ function resolveFindingTarget(f, data) {
     if (!m) return null;
     const tier = 'Tier ' + m[1];
     if (((data.snapshot && data.snapshot.modules) || {})[k] === tier) return null;
-    const t = MODULE_TIERS[k].tiers.find(x => x.tier === tier);
+    const t = tierDef(k, tier);
+    if (!t) return null;
     return { kind: 'module', mod: k, value: tier, label: `${MODULE_TIERS[k].label} module → ${tier} ($${t.price / 1000}K)` };
+  }
+  if (field === 'snapshot.term') {
+    const y = parseInt(String(value || ''), 10);
+    if (![1, 2, 3].includes(y) || Number((data.snapshot || {}).term || 1) === y) return null;
+    return { kind: 'field', path: 'snapshot.term', value: y, label: 'Contract term → ' + termLabel(termDef(y)) };
   }
   if (field === 'snapshot.discountCredit' || field === 'snapshot.discountLabel') {
     const v = String(value || '').trim();
@@ -5455,6 +5567,8 @@ function migrateOpps() {
       if (!sn.discountLabel) sn.discountLabel = 'Discount';
     }
     delete sn.platformDiscount;
+    migratePricing(sn);
+    if (!termDef(sn.term) || ![1,2,3].includes(Number(sn.term))) sn.term = 1;
     const dl = dealOf(a);
     if (!dl.stage) { dl.stage = 'discovery'; dl.stageAt = 0; dl.history.push({ type: 'default', from: '', to: 'discovery', at: Date.now() }); }
     (a.data.calls || []).forEach(c => {
@@ -5697,7 +5811,7 @@ async function draftSnapshotBrief() {
   const btn = document.querySelector('[onclick="draftSnapshotBrief()"]');
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
   const prompt = `You are a B2B sales analyst. Write a 2-3 sentence situation brief for an opportunity.
-Firm: ${s.firmName} | Type: ${s.firmType || 'unknown'} | Modules: ${modulesSummary(s.modules) || 'none'}
+Firm: ${s.firmName} | Type: ${s.firmType || 'unknown'} | Modules: ${modulesSummary(s) || 'none'}
 ARR (net platform fees): ${fmtARR(pricingBreakdown(s).net)} | Implementation: ${fmtARR(pricingBreakdown(s).implementation)} | Stage: ${s.journey || 'Land'} | Health: ${s.healthStatus || 'unknown'}
 Return ONLY JSON: { "brief": "2-3 sentence brief covering situation, key risk, and top opportunity" }`;
   const result = await callClaude(prompt, null, '…');
@@ -5765,7 +5879,7 @@ function oppDraftContext() {
     return `- ${c.date || ''} ${c.kind && c.kind !== 'Call' ? '[' + c.kind + '] ' : ''}${c.summary || ''}${acc.length ? '\n  accepted: ' + acc.join('; ') : ''}`;
   });
   return `FIRM: ${s.firmName || opp().name} | Type: ${s.firmType || 'unknown'} | Source: ${s.source || 'unknown'}${s.referrer ? ' (referred by ' + s.referrer + ')' : ''}
-MODULES: ${modulesSummary(s.modules) || 'none selected'} | ARR ${fmtARR(b.net)} | Implementation ${fmtARR(b.implementation)}
+MODULES: ${modulesSummary(s) || 'none selected'} | ARR ${fmtARR(b.net)} | Implementation ${fmtARR(b.implementation)}
 ${stageGateContext(opp())}
 SITUATION BRIEF: ${s.notes || 'none'}
 STAKEHOLDERS: ${(d().stakeholders || []).map(st => `${st.name || 'unnamed'} (${[st.title, st.role, st.sentiment].filter(Boolean).join(', ')})${st.note ? ': ' + st.note : ''}${st.win ? ' | wins: ' + st.win : ''}`).join('; ') || 'none'}
@@ -6142,7 +6256,10 @@ function buildExampleOpp() {
   data.snapshot = {
     firmName: 'Meridian Capital Partners',
     firmType: 'Institutional WM',
-    modules: { financial: 'Tier 4', property: 'Tier 3', family: 'Tier 2' },
+    modules: { property: 'Tier 3', financial: 'Tier 4', family: 'Tier 2' },
+    counts: { property: 8, financial: 240, family: 7 },
+    term: 2,
+    priceList: PRICE_LIST_VERSION,
     contactCount: '4',
     healthStatus: 'Amber',
     journey: 'Land',
@@ -6765,6 +6882,8 @@ function askDealDigest(a, role, txIds, txBudget) {
     healthScore: calcHealthScore(data),
     arrNet: pb.net || undefined,
     implementationFee: pb.implementation || undefined,
+    contractTermYears: pb.term,
+    totalContractValue: pb.tcv || undefined,
     closeDate: sn.renewalQ || undefined,
     closeDatePushes: (dl.slips || []).length ? dl.slips.map(s => `${s.from} → ${s.to} (changed ${askFmtDate(s.at)})`) : undefined,
     closedReason: closed ? (dl.closedReason || 'none given') : undefined,
@@ -6772,7 +6891,7 @@ function askDealDigest(a, role, txIds, txBudget) {
     revisitDate: dl.revisitDate || undefined,
     lastEdited: a.updatedAt ? askFmtDate(a.updatedAt) : undefined,
     gates: closed ? undefined : stageGateContext(a),
-    snapshot: nonEmpty({ firmType: sn.firmType, modules: modulesSummary(sn.modules), accountHealth: sn.healthStatus, source: sn.source, referrer: sn.referrer, discount: sn.discountCredit, notes: sn.notes, stakeholderGaps: sn.stakeholderGaps }),
+    snapshot: nonEmpty({ firmType: sn.firmType, modules: modulesSummary(sn), accountHealth: sn.healthStatus, source: sn.source, referrer: sn.referrer, discount: sn.discountCredit, notes: sn.notes, stakeholderGaps: sn.stakeholderGaps }),
     pov: nonEmpty({ ...(data.accountpov || {}), ...(data.opppov || {}) }),
     team: nonEmpty(data.accountpovteam),
     stakeholders: (data.stakeholders || []).map(s => nonEmpty({ name: s.name, title: s.title, role: s.role, sentiment: s.sentiment, influence: s.influence, win: s.win })),
