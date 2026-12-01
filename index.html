@@ -931,6 +931,19 @@ select.field-input{cursor:pointer}
 <script>
 // Single place to change the Claude model (the /api/claude proxy also enforces a model server-side)
 const CLAUDE_MODEL = 'claude-sonnet-5-5';
+// Parse JSON from a model reply: tolerates code fences / prose around the JSON,
+// and gives a clear message if the reply was cut off by the token limit.
+function parseModelJSON(data) {
+  const raw = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+  const clean = raw.replace(/```json|```/g, '').trim();
+  const s = clean.search(/[\[{]/);
+  const e = Math.max(clean.lastIndexOf('}'), clean.lastIndexOf(']'));
+  try { return JSON.parse(s >= 0 && e > s ? clean.slice(s, e + 1) : clean); }
+  catch (err) {
+    if (data.stop_reason === 'max_tokens') throw new Error('AI reply was too long and got cut off — try again');
+    throw err;
+  }
+}
 /* ================================================================
    DEMO CONFIG — fill in your keys here before sharing
    ================================================================ */
@@ -2423,14 +2436,13 @@ Rules:
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: CLAUDE_MODEL,
-        max_tokens: 1100,
+        max_tokens: 3000,
         messages: [{ role: 'user', content: prompt }]
       })
     });
     const data2 = await resp.json();
     if (data2.error) throw new Error(data2.error.message);
-    const raw    = data2.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    const parsed = JSON.parse(raw.replace(/```json|```/g, '').trim());
+    const parsed = parseModelJSON(data2);
     // Honor previously-dismissed actions: drop any regenerated item whose text
     // matches one the AE already removed, so refresh doesn't resurrect hallucinations.
     const dismissed = Array.isArray(_target.dismissedActions) ? _target.dismissedActions : [];
@@ -5310,8 +5322,7 @@ Return this exact structure — all three keys required:
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: CLAUDE_MODEL,
-        max_tokens: 4000,
-        temperature: 0,
+        max_tokens: 8000,
         messages: [{ role: 'user', content: prompt }]
       })
     });
@@ -5319,9 +5330,7 @@ Return this exact structure — all three keys required:
     const data = await response.json();
     if (data.error) throw new Error(data.error.message);
 
-    const raw = data.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    const clean = raw.replace(/```json|```/g, '').trim();
-    const parsed = JSON.parse(clean);
+    const parsed = parseModelJSON(data);
     const findings = (parsed.findings || []).map(f => ({ ...f, status: null, _checked: 1 }));
 
     if (re) {
@@ -5792,13 +5801,12 @@ async function callClaude(prompt, btnId, loadingText, maxTokens) {
     const resp = await fetch('/api/claude', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: maxTokens || 1000,
+      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: Math.max((maxTokens || 1000) * 2, 2000),
         messages: [{ role: 'user', content: prompt }] })
     });
     const data = await resp.json();
     if (data.error) throw new Error(data.error.message);
-    const raw = data.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    return JSON.parse(raw.replace(/```json|```/g, '').trim());
+    return parseModelJSON(data);
   } catch(e) {
     alert('Draft failed: ' + e.message);
     return null;
@@ -6184,15 +6192,14 @@ If nothing relevant was said for this field, return { "extracted": "", "question
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: CLAUDE_MODEL,
-        max_tokens: 400,
+        max_tokens: 1200,
         messages: [{ role: 'user', content: prompt }]
       })
     });
     const data = await resp.json();
     if (data.error) throw new Error(data.error.message);
 
-    const raw    = data.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    const parsed = JSON.parse(raw.replace(/```json|```/g, '').trim());
+    const parsed = parseModelJSON(data);
 
     if (parsed.extracted) {
       setDeep(fieldPath, parsed.extracted);
@@ -6742,11 +6749,11 @@ Return ONLY JSON: { "extracted": "the personal win", "question": "one short foll
     const resp = await fetch('/api/claude', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 300, messages: [{ role: 'user', content: prompt }] })
+      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 1000, messages: [{ role: 'user', content: prompt }] })
     });
     const data = await resp.json();
     if (data.error) throw new Error(data.error.message);
-    const parsed = JSON.parse(data.content.filter(b => b.type === 'text').map(b => b.text).join('').replace(/```json|```/g,'').trim());
+    const parsed = parseModelJSON(data);
 
     if (parsed.extracted) {
       setStkField(idx, field, parsed.extracted);
@@ -7017,7 +7024,7 @@ async function askCallModel(prompt) {
   const resp = await fetch('/api/claude', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 1600, messages: [{ role: 'user', content: prompt }] })
+    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 3000, messages: [{ role: 'user', content: prompt }] })
   });
   let data;
   try { data = await resp.json(); } catch (e) { throw new Error(`the server returned ${resp.status} without a readable response`); }
