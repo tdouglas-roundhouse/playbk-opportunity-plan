@@ -7017,7 +7017,7 @@ async function askCallModel(prompt) {
   const resp = await fetch('/api/claude', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 1600, temperature: 0, messages: [{ role: 'user', content: prompt }] })
+    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 1600, messages: [{ role: 'user', content: prompt }] })
   });
   let data;
   try { data = await resp.json(); } catch (e) { throw new Error(`the server returned ${resp.status} without a readable response`); }
