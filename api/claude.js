@@ -13,6 +13,8 @@ export default async function handler(req, res) {
   }
 
   const body = { ...(req.body || {}), model: process.env.CLAUDE_MODEL || DEFAULT_MODEL };
+  // Current models reject sampling params; strip them so old front-end calls can't break.
+  delete body.temperature; delete body.top_p; delete body.top_k;
 
   try {
     const response = await fetch('https://api.anthropic.com/v1/messages', {
