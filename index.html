@@ -1529,6 +1529,7 @@ function renderBottomBar() {
   if (!bar) return;
   const backupGroup = `
     <span class="bottom-right-group" style="margin-left:auto;display:flex;align-items:center;gap:10px">
+      <button class="backup-link" onclick="exportForHubSpot()" title="Download the qualification fields the weekly HubSpot sync reads">HubSpot export</button>
       <button class="backup-link" onclick="backupToFile()" title="Download a JSON backup of all deals and pipeline">Backup</button>
       <button class="backup-link" onclick="document.getElementById('restoreFileInput').click()" title="Restore from a JSON backup file">Restore</button>
       <input type="file" id="restoreFileInput" accept=".json,application/json" style="display:none" onchange="restoreFromFile(event)">
@@ -3611,6 +3612,16 @@ ${buildStagePanel()}
 </div>
 <div class="field-grid">
   <div>
+    <div class="field-label">HubSpot deal ID <span class="fmt-hint">paste the ID or the deal's HubSpot URL</span></div>
+    <input class="field-input" data-f="snapshot.hubspotId" placeholder="e.g. 381055048416" value="${esc(s.hubspotId || '')}">
+  </div>
+  <div>
+    <div class="field-label">MEDDPICC sent to HubSpot <span class="fmt-hint">from the MEDDPICC answers</span></div>
+    <div class="field-input" style="background:var(--bg-tertiary);color:var(--text-secondary);cursor:default">${esc(hubspotSummaryText(d()))}</div>
+  </div>
+</div>
+<div class="field-grid">
+  <div>
     <div class="field-label">Source</div>
     <div class="chip-group">
       ${['Inbound', 'Outbound', 'Referral'].map(v => `<button class="chip${s.source === v ? ' sel-blue' : ''}" onclick="setSource('${v}')">${v}</button>`).join('')}
@@ -5573,6 +5584,7 @@ function migrateOpps() {
     repairStakeholders(a.data);
     const sn = a.data.snapshot || (a.data.snapshot = {});
     if (!(sn.firmName || '').trim() && a.name) sn.firmName = a.name;
+    if (!sn.hubspotId && HUBSPOT_SEED[a.id]) sn.hubspotId = HUBSPOT_SEED[a.id];
     if (Number(sn.platformDiscount) && !(sn.discountCredit && String(sn.discountCredit).trim())) {
       sn.discountCredit = sn.platformDiscount + '%';
       if (!sn.discountLabel) sn.discountLabel = 'Discount';
@@ -6487,6 +6499,65 @@ function backupToFile() {
     URL.revokeObjectURL(url);
   } catch(e) {
     showModal({ title: 'Backup failed', desc: e.message, confirmLabel: 'OK', onConfirm: () => {} });
+  }
+}
+
+// ── HubSpot link ─────────────────────────────────────────────
+// HubSpot is the system of record. Each opp carries its HubSpot deal ID;
+// "HubSpot export" writes the qualification fields the weekly sync reads.
+const HUBSPOT_SEED = {
+  '1791205100917_sf5ijlagu2':'381583483609', '1791233411612_r15xfaw8wpo':'381052421838',
+  '1793734726296_2ct57i9pvc5':'381583483608', '1793809071168_139x4fw3v8jr':'381055048416',
+  '1796166105757_xir0s8y1cs':'339876529876',  '1796254697844_j372w85n5cg':'381062491869',
+  '1797276364818_g8ooegep2bl':'381051688637', '1797352304380_6ihrcrr5l2j':'381052416754',
+  '1789419609790_2fly4ij7kqd':'381054340840', '1789414358609_ypmys04vjtk':'381116614346',
+  '1780914888038_i040gm804x':'330225929956',  '1780614668241_iuhbk1jr2re':'328508408537',
+  '1780598025571_ptx58sk9alm':'330340659924', '1782766561848_kaj96q89hr':'331926830827',
+  '1780946259699_p1j60tma4ie':'330341388992', '1791039939541_kbcg5zvnam':'381581316842',
+  '1791289867765_36ancjeqr9b':'381115894500'
+};
+function hubspotIdOf(sn) {
+  const m = String((sn && sn.hubspotId) || '').match(/(\d{6,})(?!.*\d{6,})/);
+  return m ? m[1] : '';
+}
+function meddForHubSpot(data) {
+  const ma = (data && data.meddpicc && data.meddpicc.meddAnswers) || {};
+  let yes = 0, total = 0, ebYes = 0, ebTotal = 0;
+  MEDD.forEach(s => s.questions.forEach((_, i) => {
+    total++; const ok = ma[s.id + '_' + i] === 'yes'; if (ok) yes++;
+    if (s.id === 'economic_buyer') { ebTotal++; if (ok) ebYes++; }
+  }));
+  return { yes, total, pct: total ? Math.round(yes / total * 100) : 0, ebConfirmed: ebTotal > 0 && ebYes === ebTotal };
+}
+function hubspotSummaryText(data) {
+  const m = meddForHubSpot(data);
+  return `${m.pct}% (${m.yes} of ${m.total}) · EB ${m.ebConfirmed ? 'confirmed' : 'not confirmed'}`;
+}
+function exportForHubSpot() {
+  try {
+    const ymd = ts => { if (!ts) return null; const x = new Date(ts); return x.getFullYear() + '-' + String(x.getMonth()+1).padStart(2,'0') + '-' + String(x.getDate()).padStart(2,'0'); };
+    const rows = opps.filter(a => a && a.data && !a.archived).map(a => {
+      const sn = a.data.snapshot || {}, dl = dealOf(a), m = meddForHubSpot(a.data), close = parseLooseDate(sn.renewalQ);
+      return {
+        playbkId: a.id, name: a.name || sn.firmName || '', hubspotId: hubspotIdOf(sn) || null,
+        stage: stageName(dl.stage) || null, forecast: forecastStatus(a).cat,
+        arr: oppARR(a) || null, implementation: oppImpl(a) || null, closeDate: ymd(close),
+        meddPct: m.pct, meddYes: m.yes, meddTotal: m.total, ebConfirmed: m.ebConfirmed,
+        lastReviewed: ymd(a.updatedAt), segment: sn.firmType || null,
+        source: sn.source || null, referrer: sn.referrer || null, modules: sn.modules || {}
+      };
+    });
+    const payload = { _format: 'playbk-hubspot', _version: 1, exportedAt: new Date().toISOString(), opps: rows };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob), link = document.createElement('a'), t = new Date();
+    link.href = url;
+    link.download = 'playbk_hubspot_' + t.getFullYear() + '-' + String(t.getMonth()+1).padStart(2,'0') + '-' + String(t.getDate()).padStart(2,'0') + '.json';
+    document.body.appendChild(link); link.click(); document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    const missing = rows.filter(r => !r.hubspotId).map(r => r.name);
+    if (missing.length) showModal({ title: 'Exported', desc: `${rows.length} deals exported. No HubSpot deal ID yet: ${missing.join(', ')}. Add it on each deal's Snapshot.`, confirmLabel: 'OK', onConfirm: () => {} });
+  } catch(e) {
+    showModal({ title: 'HubSpot export failed', desc: e.message, confirmLabel: 'OK', onConfirm: () => {} });
   }
 }
 
